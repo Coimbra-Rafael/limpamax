@@ -35,7 +35,8 @@ const features = [
   },
 ];
 
-const AUTO_INTERVAL = 4000;
+const AUTO_INTERVAL = 3500;
+const TRANSITION_MS = 500;
 const GAP = 24;
 
 export default function WhyUs() {
@@ -43,12 +44,16 @@ export default function WhyUs() {
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const [current, setCurrent] = useState(0);
+  const [animated, setAnimated] = useState(true);
   const [perView, setPerView] = useState(3);
   const [cardWidth, setCardWidth] = useState(0);
   const [paused, setPaused] = useState(false);
   const [animKey, setAnimKey] = useState(0);
 
-  const maxIndex = features.length - perView;
+  // Track = left clones (last perView) + real cards + right clones (first perView)
+  const displayed = [...features.slice(-perView), ...features, ...features.slice(0, perView)];
+  const maxReal = features.length - perView;
+  const trackPos = current + perView; // offset by left clone count
 
   /* ---------- responsive perView ---------- */
   useEffect(() => {
@@ -62,12 +67,12 @@ export default function WhyUs() {
     return () => window.removeEventListener("resize", update);
   }, []);
 
-  /* clamp current when perView shrinks */
+  /* clamp current on resize */
   useEffect(() => {
     setCurrent((c) => Math.min(c, Math.max(0, features.length - perView)));
   }, [perView]);
 
-  /* ---------- measure card width ---------- */
+  /* ---------- measure first card width ---------- */
   useEffect(() => {
     const card = firstCardRef.current;
     if (!card) return;
@@ -76,17 +81,34 @@ export default function WhyUs() {
     return () => obs.disconnect();
   }, []);
 
+  /* ---------- silent jump when entering clone region ---------- */
+  useEffect(() => {
+    if (current <= features.length - 1) return;
+    // We're showing clones — wait for transition, then jump silently to real start
+    const t = setTimeout(() => {
+      setAnimated(false);
+      setCurrent(0);
+    }, TRANSITION_MS);
+    return () => clearTimeout(t);
+  }, [current]);
+
+  // Re-enable animation one frame after the silent jump
+  useEffect(() => {
+    if (animated) return;
+    const id = requestAnimationFrame(() =>
+      requestAnimationFrame(() => setAnimated(true))
+    );
+    return () => cancelAnimationFrame(id);
+  }, [animated]);
+
   /* ---------- auto-play ---------- */
   const startTimer = useCallback(() => {
     if (intervalRef.current) clearInterval(intervalRef.current);
     intervalRef.current = setInterval(() => {
-      setCurrent((c) => {
-        const next = c + 1;
-        return next > features.length - perView ? 0 : next;
-      });
+      setCurrent((c) => c + 1);
       setAnimKey((k) => k + 1);
     }, AUTO_INTERVAL);
-  }, [perView]);
+  }, []);
 
   useEffect(() => {
     if (paused) {
@@ -100,18 +122,21 @@ export default function WhyUs() {
   /* ---------- manual navigation ---------- */
   const goTo = useCallback(
     (index: number) => {
-      const clamped = Math.max(0, Math.min(features.length - perView, index));
+      const clamped = Math.max(0, Math.min(maxReal, index));
+      setAnimated(true);
       setCurrent(clamped);
       setAnimKey((k) => k + 1);
       startTimer();
     },
-    [perView, startTimer]
+    [maxReal, startTimer]
   );
 
-  const prev = () => goTo(current > 0 ? current - 1 : maxIndex);
-  const next = () => goTo(current < maxIndex ? current + 1 : 0);
+  const prev = () => goTo(current <= 0 ? maxReal : current - 1);
+  const next = () => goTo(current >= maxReal ? 0 : current + 1);
 
   const translateX = cardWidth > 0 ? -(current * (cardWidth + GAP)) : 0;
+  // Active dot: when in clone region, highlight dot 0
+  const activeDot = current > maxReal ? 0 : current;
 
   return (
     <section
@@ -129,26 +154,20 @@ export default function WhyUs() {
           <h2 className="mt-2 mb-4 text-[clamp(1.8rem,3.5vw,2.6rem)] font-black text-white">
             Diferenciais que fazem a diferença
           </h2>
-          <p
-            className="mx-auto max-w-[560px] text-[1.05rem]"
-            style={{ color: "rgba(255,255,255,0.6)" }}
-          >
-            Não somos só uma faxina — somos uma experiência de tranquilidade e
-            confiança.
+          <p className="mx-auto max-w-[560px] text-[1.05rem]"
+            style={{ color: "rgba(255,255,255,0.6)" }}>
+            Não somos só uma faxina — somos uma experiência de tranquilidade e confiança.
           </p>
         </div>
 
         {/* Carousel wrapper */}
         <div className="relative">
           {/* Left arrow */}
-          <button
-            onClick={prev}
-            aria-label="Anterior"
+          <button onClick={prev} aria-label="Anterior"
             className="absolute -left-5 top-1/2 z-10 -translate-y-1/2
               flex h-11 w-11 items-center justify-center rounded-full
               bg-white/10 text-white shadow-lg backdrop-blur-sm
-              transition-all hover:bg-[#29c4a9] hover:scale-110 active:scale-95"
-          >
+              transition-all hover:bg-[#29c4a9] hover:scale-110 active:scale-95">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} className="h-4 w-4">
               <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
             </svg>
@@ -157,12 +176,16 @@ export default function WhyUs() {
           {/* Track */}
           <div className="overflow-hidden rounded-xl">
             <div
-              className="flex transition-transform duration-500 ease-in-out"
-              style={{ gap: GAP, transform: `translateX(${translateX}px)` }}
+              className="flex"
+              style={{
+                gap: GAP,
+                transform: `translateX(${translateX}px)`,
+                transition: animated ? `transform ${TRANSITION_MS}ms ease-in-out` : "none",
+              }}
             >
-              {features.map((f, i) => (
+              {displayed.map((f, i) => (
                 <div
-                  key={f.title}
+                  key={`${f.title}-${i}`}
                   ref={i === 0 ? firstCardRef : undefined}
                   className="flex-shrink-0 rounded-xl p-7
                     bg-[rgba(255,255,255,0.05)] border border-[rgba(255,255,255,0.08)]
@@ -180,31 +203,28 @@ export default function WhyUs() {
           </div>
 
           {/* Right arrow */}
-          <button
-            onClick={next}
-            aria-label="Próximo"
+          <button onClick={next} aria-label="Próximo"
             className="absolute -right-5 top-1/2 z-10 -translate-y-1/2
               flex h-11 w-11 items-center justify-center rounded-full
               bg-white/10 text-white shadow-lg backdrop-blur-sm
-              transition-all hover:bg-[#29c4a9] hover:scale-110 active:scale-95"
-          >
+              transition-all hover:bg-[#29c4a9] hover:scale-110 active:scale-95">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} className="h-4 w-4">
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
             </svg>
           </button>
         </div>
 
-        {/* Dots with progress */}
+        {/* Dots */}
         <div className="mt-8 flex items-center justify-center gap-2">
-          {Array.from({ length: maxIndex + 1 }).map((_, i) => (
+          {Array.from({ length: maxReal + 1 }).map((_, i) => (
             <button
               key={i}
               onClick={() => goTo(i)}
               aria-label={`Ir para item ${i + 1}`}
               className={`relative h-2 rounded-full overflow-hidden transition-all duration-300
-                ${i === current ? "w-8 bg-white/20" : "w-2 bg-white/30 hover:bg-white/50"}`}
+                ${i === activeDot ? "w-8 bg-white/20" : "w-2 bg-white/30 hover:bg-white/50"}`}
             >
-              {i === current && (
+              {i === activeDot && (
                 <span
                   key={animKey}
                   className="absolute inset-0 rounded-full bg-[#29c4a9] origin-left"
